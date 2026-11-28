@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""生成物自检：不依赖任何外部参考包或工具。
+
+    python -m hbf.selftest output/xxx.hwt
+
+检查项：
+
+1. ZIP 条目齐全，``description.xml`` 声明 ``HWHD07``
+2. ``version == 2``，且 ``16 + prolen + fatlen + bodylen == len(payload)``
+3. FAT 项数与图片块数一致；每项资源都能按 ``w*h`` 像素完整解码，
+   且结束位置与下一块起点吻合
+4. 资源 ``001`` 必须为 126x238（切换界面专用）
+5. ``hashCode`` 前三段与三个条目逐一对应
+6. protobuf 中**不引用** ``001``
+7. 三张预览图存在且尺寸正确
+8. 资源包与 HWT 包大小不超限（194*368：资源包 0.8MB / HWT 1.3MB）
+"""
+
+from __future__ import annotations
+
+import hashlib
+import struct
+import sys
+import zipfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from hbf.format import RESOURCE_CAP, WATCHFACE_BIN  # noqa: E402
+
+COLOR_ID = b"\x89\x67\x45\x23"
+
+#: 194*368 的官方校验上限。
+MAX_RESOURCE_BYTES = 0.8 * 1024 * 1024
+MAX_HWT_BYTES = 1.3 * 1024 * 1024
+
+COVER_SIZE = (506, 960)
+ICON_SIZE = (206, 390)
+
+
+def decode_pixels(buffer: bytes, position: int, pixel_count: int) -> int:
+    """按容器格式解出 ``pixel_count`` 个像素，返回结束位置。"""
+    index = position
+    decoded = 0
+    while decoded < pixel_count:
+        if index + 4 > len(buffer):
+            raise ValueError("像素流提前截断")
+        if buffer[index:index + 4] == COLOR_ID:
+            if index + 12 > len(buffer):
+                raise ValueError("RLE 组越界")
+            count = struct.unpack_from("<I", buffer, index + 8)[0]
+            if not (0 < count and decoded + count <= pixel_count):
+                raise ValueError(f"RLE 计数异常 {count}")
+            index += 12
+            decoded += count
+        else:
+            index += 4
+            decoded += 1
+    return index
+
+
+def _jpeg_size(data: bytes) -> tuple[int, int]:
+    """从 JPEG 数据中读取尺寸（不依赖 Pillow）。"""
+    index = 2
+    while index < len(data):
+        if data[index] != 0xFF:
+            index += 1
+            continue
+        marker = data[index + 1]
+        if marker in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7,
+                      0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
+            height, width = struct.unpack_from(">HH", data, index + 5)
+            return width, height
+        if marker in (0xD8, 0xD9) or 0xD0 <= marker <= 0xD7:
+            index += 2
+            continue
+        length = struct.unpack_from(">H", data, index + 2)[0]
+        index += 2 + length
+    raise ValueError("未找到 JPEG 尺寸信息")
+
+
+def check(path: Path) -> list[str]:
+    """返回问题列表，空列表表示全部通过。"""
+    problems: list[str] = []
+
+    with zipfile.ZipFile(path) as archive:
+        names = archive.namelist()
+        for required in ("description.xml", "ability.xml", "hashCode", WATCHFACE_BIN,
+                         "preview/cover.jpg", "preview/aod.jpg", "preview/icon_small.jpg"):
+            if required not in names:
+                problems.append(f"缺少条目 {required}")
+
+        description = archive.read("description.xml").decode("utf-8", "ignore")
+        if "<screen>HWHD07</screen>" not in description:
+            problems.append("description.xml 未声明 HWHD07")
+
+        payload = archive.read(WATCHFACE_BIN)
+        version, prolen, fatlen, _, bodylen, _ = struct.unpack_from("<HHHHII", payload, 0)
+        if version != 2:
+            problems.append(f"载荷 version={version}，应为 2")
+        base = 16 + prolen + fatlen
+        if base + bodylen != len(payload):
+            problems.append("头部长度与载荷实际长度不符")
+        if len(payload) > MAX_RESOURCE_BYTES:
+            problems.append(f"资源包 {len(payload)}B 超出上限 {int(MAX_RESOURCE_BYTES)}B")
+
+        fat = [struct.unpack_from("<II", payload, 16 + prolen + i * 8)
+               for i in range(fatlen // 8)]
+
+        for index, (offset, size) in enumerate(fat):
+            position = base + offset
+            width, height = struct.unpack_from("<HH", payload, position + 4)
+            if index == 0 and (width, height) != RESOURCE_CAP:
+                problems.append(
+                    f"资源 001 为 {width}x{height}，应为 {RESOURCE_CAP[0]}x{RESOURCE_CAP[1]}"
+                    "（切换界面专用）")
+            try:
+                end = decode_pixels(payload, position + 8, width * height)
+            except ValueError as error:
+                problems.append(f"资源 {index + 1:03d} 解码失败：{error}")
+                continue
+            if end != base + offset + size:
+                problems.append(
+                    f"资源 {index + 1:03d} 解码边界偏差 {end - (base + offset + size)} 字节")
+
+        # protobuf 中不应引用 001
+        proto = payload[16:16 + prolen]
+        if b"\x0300\x01" in proto and b"001" in proto:
+            problems.append("protobuf 引用了资源 001（该槽位由系统专用）")
+
+        hashes = archive.read("hashCode").decode().split(",")
+        if len(hashes) != 4:
+            problems.append(f"hashCode 段数为 {len(hashes)}，应为 4")
+        for i, entry in enumerate(("description.xml", WATCHFACE_BIN, "ability.xml")):
+            if hashlib.sha256(archive.read(entry)).hexdigest().upper() != hashes[i]:
+                problems.append(f"hashCode[{i}] 与 {entry} 不符")
+
+        for entry, expected in (("preview/cover.jpg", COVER_SIZE),
+                                ("preview/aod.jpg", COVER_SIZE),
+                                ("preview/icon_small.jpg", ICON_SIZE)):
+            if entry in names:
+                width, height = _jpeg_size(archive.read(entry))
+                if (width, height) != expected:
+                    problems.append(f"{entry} 尺寸为 {width}x{height}，应为 {expected[0]}x{expected[1]}")
+
+    if path.stat().st_size > MAX_HWT_BYTES:
+        problems.append(f"HWT 包 {path.stat().st_size}B 超出上限 {int(MAX_HWT_BYTES)}B")
+
+    return problems
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) < 2:
+        print("用法: python -m hbf.selftest <file.hwt> [...]")
+        return 2
+
+    failed = False
+    for argument in argv[1:]:
+        path = Path(argument)
+        if not path.exists():
+            print(f"[{path.name}] 文件不存在")
+            failed = True
+            continue
+        problems = check(path)
+        if problems:
+            print(f"[{path.name}] 自检未通过:")
+            for problem in problems:
+                print(f"  - {problem}")
+            failed = True
+        else:
+            with zipfile.ZipFile(path) as archive:
+                payload = archive.read(WATCHFACE_BIN)
+                version, prolen, fatlen, _, bodylen, _ = struct.unpack_from("<HHHHII", payload, 0)
+                base = 16 + prolen + fatlen
+                first_offset, _ = struct.unpack_from("<II", payload, 16 + prolen)
+                first = struct.unpack_from("<HH", payload, base + first_offset + 4)
+            print(f"[{path.name}] 自检通过 | 载荷 {len(payload)}B | 资源 {fatlen // 8} 项 | "
+                  f"资源001={first[0]}x{first[1]} | 包体 {path.stat().st_size}B")
+
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv))
