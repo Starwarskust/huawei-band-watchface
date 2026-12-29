@@ -1,7 +1,7 @@
-"""字体查找与主题配置。
+"""System font lookup and theme settings.
 
-字体一律从系统字体目录按名称查找，不捆绑任何字体文件。
-找不到时会回退并给出提示——中文标签渲染成方块是最常见的翻车点。
+Look up fonts by name in system directories. The project bundles no fonts.
+Warn and fall back when a font is missing.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 
 from PIL import ImageFont
 
-__all__ = ["CJK", "SANS_B", "SANS", "MONO", "load_font", "Palette", "Theme"]
+__all__ = ["SANS_B", "SANS", "MONO", "load_font", "Palette", "Theme"]
 
 _ROOTS = [
     "/usr/share/fonts",
@@ -34,25 +34,11 @@ def _find(patterns: list[str], label: str) -> str:
             hits = sorted(glob.glob(os.path.join(root, "**", pattern), recursive=True))
             if hits:
                 return hits[0]
-    warnings.warn(f"未找到{label}，中文标签可能显示为方块，请安装一款中文字体")
+    warnings.warn(f"Could not find {label}. Using Pillow's default font.")
     return ""
 
 
-#: 中文无衬线（背景图上的中文标签）。
-CJK = _find(
-    [
-        "NotoSansCJK-Regular.ttc",
-        "NotoSansCJKsc-Regular.otf",
-        "SourceHanSansSC-Regular.otf",
-        "wqy-microhei.ttc",
-        "DroidSansFallbackFull.ttf",
-        "msyh.ttc",
-        "simhei.ttf",
-    ],
-    "中文字体",
-)
-
-#: 粗体数字（时间与数据数值）。不用 Inter / Roboto 这类万金油。
+#: Bold digits for time and metrics. Avoid generic choices such as Inter or Roboto.
 SANS_B = _find(
     [
         "Bahnschrift-SemiBold.ttf",
@@ -62,10 +48,10 @@ SANS_B = _find(
         "LiberationSans-Bold.ttf",
         "arialbd.ttf",
     ],
-    "粗体数字字体",
+    "a bold font for digits",
 )
 
-#: 常规无衬线（次级文字）。
+#: Regular sans serif for secondary text.
 SANS = _find(
     [
         "NotoSans-Regular.ttf",
@@ -74,10 +60,10 @@ SANS = _find(
         "arial.ttf",
         "segoeui.ttf",
     ],
-    "常规字体",
+    "a regular font",
 )
 
-#: 等宽（刻度与数字对齐场景）。
+#: Monospaced font for aligned ticks and digits.
 MONO = _find(
     [
         "JetBrainsMono-Regular.ttf",
@@ -85,14 +71,14 @@ MONO = _find(
         "LiberationMono-Regular.ttf",
         "consola.ttf",
     ],
-    "等宽字体",
+    "a monospaced font",
 )
 
 _FONT_CACHE: dict[tuple[str, int], ImageFont.FreeTypeFont] = {}
 
 
 def load_font(path: str, size: int) -> ImageFont.FreeTypeFont:
-    """按 (路径, 字号) 缓存字体对象。"""
+    """Cache font objects by path and point size."""
     key = (path, size)
     if key not in _FONT_CACHE:
         if not path:
@@ -104,9 +90,9 @@ def load_font(path: str, size: int) -> ImageFont.FreeTypeFont:
 
 @dataclass(frozen=True)
 class Palette:
-    """配色方案。
+    """Color palette.
 
-    背景一律使用纯色分区：AMOLED 在低亮度下会把大面积渐变显示成色带。
+    Use solid background regions. Large gradients show banding on dim AMOLED displays.
     """
 
     name: str
@@ -121,9 +107,9 @@ class Palette:
     icon: tuple[int, int, int]
 
 
-#: 薄荷青：暗底 + 单一强调色，克制、清晰。
+#: Mint uses a single accent on a dark background for clarity.
 MINT = Palette(
-    name="薄荷青",
+    name="mint",
     background=(0, 0, 0),
     surface=(11, 12, 15),
     surface_edge=(42, 45, 52),
@@ -135,9 +121,9 @@ MINT = Palette(
     icon=(92, 178, 164),
 )
 
-#: 琥珀：暖色强调，深棕黑底。
+#: Amber combines a warm accent with a near-black brown background.
 AMBER = Palette(
-    name="琥珀",
+    name="amber",
     background=(0, 0, 0),
     surface=(16, 13, 9),
     surface_edge=(52, 44, 32),
@@ -149,9 +135,9 @@ AMBER = Palette(
     icon=(184, 146, 84),
 )
 
-#: 靛蓝：冷色强调。
+#: Indigo uses a cool accent.
 INDIGO = Palette(
-    name="靛蓝",
+    name="indigo",
     background=(0, 0, 0),
     surface=(10, 12, 18),
     surface_edge=(38, 44, 58),
@@ -168,28 +154,27 @@ PALETTES = {p.name: p for p in (MINT, AMBER, INDIGO)}
 
 @dataclass
 class Theme:
-    """一份表盘设计。
+    """Watch face design.
 
-    修改这里就能改表盘外观，无需改动渲染与打包逻辑。
+    Change the appearance here without modifying rendering or packaging.
     """
 
-    title_en: str = "Dashboard"
-    title_cn: str = "仪表盘"
-    brief: str = "自定义复杂功能表盘"
+    title: str = "Dashboard"
+    brief: str = "Custom watch face with complications"
     palette: Palette = field(default_factory=lambda: MINT)
 
-    #: 时间数字切片的位置与尺寸。
+    #: Position and size of the time digit images.
     time_y: int = 62
     digit_width: int = 42
     digit_height: int = 84
     time_x: tuple[int, int, int, int] = (13, 55, 109, 151)
 
-    #: 顶部日期行的 y 坐标。
+    #: Vertical position of the date header.
     date_y: int = 12
 
-    #: 数据卡片的栅格。
+    #: Metric card grid.
     card_columns: tuple[int, ...] = (42, 97, 151)
-    #: 数值行的 y 坐标。须位于图标行之下，避免图标与数值重叠。
+    #: Keep values below the icon row to avoid overlap.
     row1_value_y: int = 213
     row1_label_y: int = 238
     row2_value_y: int = 291
@@ -199,5 +184,5 @@ class Theme:
     card1_y: int = 198
     card2_y: int = 276
 
-    #: 是否绘制息屏（AOD）图层。
+    #: Enable always-on display (AOD) layers.
     ambient: bool = True

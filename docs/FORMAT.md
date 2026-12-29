@@ -1,365 +1,391 @@
-# 华为手环 194×368 表盘载荷格式说明
+# Huawei Band watch face payload format for 194 × 368 displays
 
-> **来源与边界**：本文档的所有结论均由对公开可获取的 `.hwt` 表盘包进行二进制观测、
-> 对比与真机验证归纳而来，**不包含**任何厂商设计工具的源代码、protobuf 定义文件、
-> 开发规范原文或其片段。文中出现的字段编号、魔数、位图与尺寸，属于协议互操作所需的
-> 事实性信息，以「观测值」形式记录，便于独立复现。
+> **Sources and scope.** These observations come from comparing publicly available
+> `.hwt` binaries and testing them on physical devices. This document contains no
+> vendor tool source code, protobuf definition files or excerpts from proprietary
+> development specifications. It records field numbers, magic values, bitmaps and
+> dimensions needed for interoperability and independent reproduction.
 >
-> 本项目是兼容性实现，不是官方 API。固件升级可能改变行为，请以实机为准。
+> This is an unofficial compatibility implementation. Firmware updates may change
+> behavior. Verify results on the device.
 >
-> 适用目标：**194 × 368** 屏幕（`screen=HWHD07`），对应华为手环 6/7/8/9/10。
-> 其他分辨率的字段大体相通，但资源尺寸、槽位与预览规格需另行观测。
+> The target is a **194 × 368** display (`screen=HWHD07`) on Huawei Band 6/7/8/9/10.
+> Other resolutions share many fields, but resource sizes, slot assignments and
+> preview specifications need separate investigation.
 
 ---
 
-## 1. 包容器
+## 1. Package container
 
-`.hwt` 是一个普通 ZIP。一个可安装的包至少包含：
+A `.hwt` file is a standard ZIP archive. An installable package uses the following minimum set of entries.
 
-| 条目 | 说明 |
+| Entry | Description |
 |---|---|
-| `com.huawei.watchface` | 二进制载荷，表盘本体 |
-| `description.xml` | 标题、作者、屏幕、版本、简介 |
-| `ability.xml` | 数据能力位图声明 |
-| `hashCode` | 4 段大写 SHA-256，逗号分隔 |
-| `preview/cover.jpg` | 完整表盘封面，观测规格 `506 × 960` |
-| `preview/icon_small.jpg` | 列表小图，观测规格 `206 × 390` |
-| `preview/aod.jpg` | **息屏简图**（不是封面副本），观测规格 `506 × 960` |
-| `preview/` | 空目录条目 |
+| `com.huawei.watchface` | Binary watch face payload |
+| `description.xml` | Title, author, screen, version and description |
+| `ability.xml` | Data capability bitmaps |
+| `hashCode` | Four comma-separated uppercase SHA-256 strings |
+| `preview/cover.jpg` | Full watch face cover, observed at `506 × 960` |
+| `preview/icon_small.jpg` | List icon, observed at `206 × 390` |
+| `preview/aod.jpg` | **Simplified always-on display** with its own artwork, observed at `506 × 960` |
+| `preview/` | Empty directory entry |
 
-`description.xml` 关键字段：
+Key fields in `description.xml`
 
 ```xml
 <screen>HWHD07</screen>
 <version>2.2.1</version>
-<briefinfo>{"zh_CN":"简介"}</briefinfo>
+<briefinfo>{"en_US":"Description"}</briefinfo>
 ```
 
-`HWHD07` 对应 194 × 368；第三方安装工具会按 `height*width = "368*194"` 校验。
-填错屏幕标识是「能装但黑屏 / 不列出」的常见原因。
+`HWHD07` identifies a 194 × 368 display. Third-party installers check
+`height*width = "368*194"`. An incorrect screen ID can cause a black screen
+after installation or prevent the watch face from appearing in the list.
 
-`hashCode` 四段：
+The four `hashCode` segments
 
-| 段 | 取值 |
+| Index | Value |
 |---|---|
 | 0 | `sha256(description.xml)` |
 | 1 | `sha256(com.huawei.watchface)` |
 | 2 | `sha256(ability.xml)` |
-| 3 | **固定常量**，不对应包内任何条目的哈希 |
+| 3 | **Fixed constant** with no matching entry hash in the package |
 
-第 3 段在对 40+ 个包的统计中只有 2 种取值，且与包内容无关。本项目将其作为格式
-常量内嵌（`hwt_format.py` 的 `HASH_TAIL`）；沿用已验证取值即可安装，改动需实机复验。
+Across more than 40 packages, segment 3 had only two observed values, independent
+of package contents. This project embeds a tested value as `HASH_TAIL` in
+`src/hbf/format.py`. Repeat installation tests on the device if you change it.
 
-`ability.xml` 是一组二进制位图（`dataType` / `valueType` / `xmlType`），声明本表盘会
-用到哪些数据能力。它是**固定声明**而非渲染指令：本项目以字面量内嵌一份已真机验证的
-取值，未逐位重算。若要按实际数据项精确生成位图，改动后必须重新装机验证，否则可能
-出现数据项空白。
+`ability.xml` declares the data capabilities used by the face through three
+bitmaps (`dataType`, `valueType` and `xmlType`). These are **fixed declarations**.
+Rendering instructions are separate. The project embeds a device-tested set of
+values without recalculating individual bits. If you generate the bitmaps from
+the actual fields, test the result on the band again to check for blank values.
 
 ---
 
-## 2. 载荷总体布局
+## 2. Payload layout
 
-`com.huawei.watchface` 从头到尾是连续的四段，无额外封装：
+`com.huawei.watchface` contains four contiguous sections without an outer wrapper.
 
-```
+```text
 ┌──────────────┬────────────┬──────────┬───────────────────────────┐
-│ header 16 B  │ protobuf   │ FAT      │ body（图片区）             │
+│ header 16 B  │ protobuf   │ FAT      │ body (image data)         │
 └──────────────┴────────────┴──────────┴───────────────────────────┘
 ```
 
-**header**，小端，布局为 `<HHHHII>`：
+The **header** uses the little-endian layout `<HHHHII>`.
 
-| 偏移 | 长度 | 含义 |
+| Offset | Bytes | Meaning |
 |---|---|---|
-| 0 | 2 | `version`，必须为 `2` |
-| 2 | 2 | `prolen`，protobuf 段字节数 |
-| 4 | 2 | `fatlen`，FAT 段字节数（每项 8 B，故为 8 的倍数） |
-| 6 | 2 | 保留，`0` |
-| 8 | 4 | `bodylen`，图片区字节数 |
-| 12 | 4 | 保留，`0` |
+| 0 | 2 | `version`, must be `2` |
+| 2 | 2 | `prolen`, protobuf section size in bytes |
+| 4 | 2 | `fatlen`, FAT size in bytes, a multiple of 8 because each entry occupies 8 bytes |
+| 6 | 2 | Reserved, `0` |
+| 8 | 4 | `bodylen`, image section size in bytes |
+| 12 | 4 | Reserved, `0` |
 
-自洽条件：`16 + prolen + fatlen + bodylen == len(payload)`。
-早期尝试中把这里误读成 `<HHIII>`（少一个 `H`），导致后续全部偏移错位、设备上黑屏。
+The lengths must satisfy `16 + prolen + fatlen + bodylen == len(payload)`.
+An early implementation read the header as `<HHIII>`. The missing `H` shifted
+all subsequent offsets and caused a black screen on the device.
 
-**FAT**：每项 `<II>` = `(offset, size)`，`offset` 是**相对 body 起点**的偏移。
-第 `i` 项对应第 `i+1` 号资源，资源名按三位数字字符串 `"001"`、`"002"` … 索引。
+Each **FAT** entry uses `<II>` for `(offset, size)`. Measure `offset` **from the
+start of the body**. Entry `i` corresponds to resource `i+1`. Resource names
+are three-digit strings such as `"001"` and `"002"`.
 
-**body 起点**固定为：
+The **body** starts with a fixed signature.
 
-```
+```text
 55 55 55 55   01 00 00 01
 ```
 
-之后依次排列各图片块。
+The image blocks follow in sequence.
 
 ---
 
-## 3. 图片区编码
+## 3. Image encoding
 
-每个图片块：
+Each image block has this layout.
 
+```text
+[4 B block header] [w u16 LE] [h u16 LE] [pixel stream]
 ```
-[4 B 块头] [w u16 LE] [h u16 LE] [像素流]
-```
 
-载荷中观测到两种块头，由像素位宽区分：
+Two observed block headers identify the pixel width.
 
-| 块头 | 像素格式 | 本项目 |
+| Block header | Pixel format | Used in this project |
 |---|---|---|
-| `45 23 88 88` | BGRA，4 B/像素 | **使用** |
-| `45 23 65 f5` | RGB565，2 B/像素 | 未使用 |
+| `45 23 88 88` | BGRA, 4 bytes per pixel | **Yes** |
+| `45 23 65 f5` | RGB565, 2 bytes per pixel | No |
 
-设备按块头选择解码方式，两种都合法；同一个包里可以混用。
+The device selects the decoder from the header. Both formats are valid and can coexist in one package.
 
-**像素流采用游程编码**（以 BGRA 为例）：
+**Run-length encoding of a BGRA pixel stream**
 
-- 连续 **≥ 4** 个相同像素 → 写一个 RLE 组：
-  `89 67 45 23` + `BGRA 4 B` + `count u32 LE`
-- 连续 1–3 个相同像素 → 原样逐像素写出（避免 RLE 反而变长）
-- 注意字节序：PIL 给出 `RGBA`，写入时需转成 `BGRA`
+- For **four or more** identical pixels, write one RLE group consisting of
+  `89 67 45 23` + `BGRA 4 B` + `count u32 LE`.
+- Write runs of one to three pixels literally to avoid increasing the stream size.
+- Convert the `RGBA` bytes supplied by PIL to `BGRA` before writing.
 
-解码时必须以 `w*h` 像素数为终止条件，并校验「RLE 组结束位置 == 下一个块的起点」，
-否则说明 FAT 的 `size` 或块头解析有误。本项目 `selftest.py` 会对每张资源做这个校验。
+Stop decoding after exactly `w*h` pixels. Verify that the decoded stream ends
+at the start of the next block. A mismatch suggests an incorrect FAT `size` or
+block header interpretation. The project validator checks every resource.
 
 ---
 
-## 4. 资源槽位约定（切换界面）
+## 4. Resource slots in the watch face picker
 
-这是本项目反复踩坑后确认的一条关键约定：
+Repeated tests established the following convention.
 
-| 槽位 | 尺寸 | 内容 | 是否被 protobuf 引用 |
+| Slot | Size | Content | Referenced by protobuf |
 |---|---|---|---|
-| `001` | **126 × 238** | 完整表盘的缩略图 | **否**，系统专用 |
-| `002` 起 | 任意（背景用 194 × 368） | 图层实际引用的素材 | 是 |
+| `001` | **126 × 238** | Thumbnail of the entire watch face | **No**, reserved for the system |
+| `002` onward | Any size, 194 × 368 for the background | Assets used by layers | Yes |
 
-在统计的全部样本中，`001` 毫无例外是 126 × 238 的完整表盘缩略图，且 protobuf 中
-最小的引用名从 `002` 或 `003` 起。系统**固定按 126 × 238 的卡片框**取 `001` 用于
-表盘切换 / 选择界面。
+Every sample used a 126 × 238 thumbnail of the complete face in `001`.
+The lowest resource name referenced in protobuf was `002` or `003`.
+The system uses a **fixed 126 × 238 frame** for `001` in the watch face picker.
 
-若把 194 × 368 的主背景放进 `001`（本项目早期版本的做法），切换界面会把这张图按
-原尺寸绘制后放大裁切，溢出到相邻卡片上，表现为「缩略图上下被切、只有背景装饰、
-大时间数字整块消失」。这个现象与图层渲染、AOD 模式无关，改 `aod.jpg` 或
-`ambient_mode` 都碰不到该槽位。
+Early builds placed the 194 × 368 background in `001`. The picker drew it at
+its original size, then enlarged and cropped it. The image spilled into adjacent
+cards. The top and bottom were cut off, only background decorations remained
+and the large time digits disappeared. Layer rendering and always-on display
+(AOD) settings have no effect on this slot. Changing `aod.jpg` or
+`ambient_mode` will not fix the thumbnail.
 
-> 修复方式：新增一张 126 × 238 缩略图作为 `001`，其余资源顺延 +1，并同步修改
-> protobuf 中的资源名。`selftest.py` 会强制校验 `001` 尺寸。
+> **Fix.** Insert a 126 × 238 thumbnail as `001`, increment all other resource
+> numbers by one and update the names in protobuf. The validator enforces the
+> dimensions of `001`.
 
 ---
 
-## 5. protobuf 布局描述
+## 5. Protobuf layout
 
-采用标准 protobuf wire format：`tag = (field << 3) | wire`，整数用 varint，
-字符串/消息用 `wire=2`（长度前缀）。
+The payload uses the standard protobuf wire format with `tag = (field << 3) | wire`.
+Integers use varints. Strings and messages use length prefixes (`wire=2`).
 
-### 5.1 编码原语
+### 5.1 Encoding primitives
 
-| 构造 | 说明 |
+| Construct | Encoding |
 |---|---|
 | `pb_var(f, n)` | `tag(f,0) + varint(n)` |
 | `pb_bytes(f, data)` | `tag(f,2) + varint(len) + data` |
-| `pb_int32(f, n)` | 负数按 64 位补码编码（10 B varint） |
+| `pb_int32(f, n)` | Encode negative numbers in 64-bit two's complement as a 10-byte varint |
 | `point(x, y)` | `pb_var(1,x) + pb_var(2,y)` |
-| `rect(x,y,w,h)` | field 1–4 依次为 x, y, w, h |
-| `color(r,g,b,a)` | field 1–4 依次为 r, g, b, a |
+| `rect(x,y,w,h)` | Fields 1–4 hold x, y, w and h in that order |
+| `color(r,g,b,a)` | Fields 1–4 hold r, g, b and a in that order |
 
-### 5.2 顶层
+### 5.2 Top level
 
-| field | 类型 | 含义 |
+| Field | Type | Meaning |
 |---|---|---|
-| 1 | repeated message | `Element` 列表 |
-| 2 | string | 英文表名 |
-| 3 | string | 中文表名 |
-| 4 | string | 屏幕标识，如 `HWHD07` |
+| 1 | repeated message | List of `Element` messages |
+| 2 | string | Watch face title |
+| 3 | string | Same title as field 2 for firmware compatibility |
+| 4 | string | Screen ID such as `HWHD07` |
 
 ### 5.3 Element
 
-| field | 含义 |
+| Field | Meaning |
 |---|---|
-| 1 | `label`（观测取值 0 / 1 / 3） |
-| 2 | `is_support_option`，固定 `0` |
+| 1 | `label` (observed values 0, 1 and 3) |
+| 2 | `is_support_option`, fixed at `0` |
 | 5 | repeated `Layer` |
 | 8 | repeated `Container` |
 
-> 实测：多个 `Element` 使用相同 `label` 会互相冲突，导致数据项不显示。
-> 本项目用 `label=0`（背景）、`1`（时间）、`3`（数据容器）。
+> Device tests showed that duplicate `Element` labels can conflict and hide
+> data fields. This project uses `label=0` for the background, `1` for time
+> and `3` for data containers.
 
 ### 5.4 Layer
 
-| field | 含义 |
+| Field | Meaning |
 |---|---|
-| 1 | `index`（同 Element 内序号） |
-| 2 | `draw_type`：`0`=TEXT，`1`=SingleRes，`2`=SelectedRes |
-| 3 | TEXT 载荷 |
-| 4 | SingleRes 载荷 |
-| 5 | SelectedRes 载荷 |
+| 1 | `index`, the layer number within the Element |
+| 2 | `draw_type` with `0` for TEXT, `1` for SingleRes and `2` for SelectedRes |
+| 3 | TEXT payload |
+| 4 | SingleRes payload |
+| 5 | SelectedRes payload |
 
-### 5.5 三种图层载荷
+### 5.5 Three layer payloads
 
-**SingleRes**（静态图，用于背景）
+**SingleRes** displays a static image such as the background.
 
-| field | 含义 |
+| Field | Meaning |
 |---|---|
-| 1 | 资源名字符串 |
+| 1 | Resource name string |
 | 2 | `point(x, y)` |
-| 5 | `ambient_mode`（见 §7） |
+| 5 | `ambient_mode` (see §8) |
 
-**SelectedRes**（按数值选图，用于数字切片）
+**SelectedRes** selects an image by value, for example a time digit.
 
-| field | 含义 |
+| Field | Meaning |
 |---|---|
-| 1 | repeated 资源名（按索引对应数值） |
+| 1 | Repeated resource names indexed by value |
 | 2 | `point(x, y)` |
 | 3 | `value_type` |
 | 6 | `ambient_mode` |
 
-> 只适合定长、取值域已知的数据（如时间位）。变长数据（步数、心率）用它会导致
-> 只显示一位或空白，应改用 TEXT。
+> Use this layer for fixed-width data with a known range, such as a time digit.
+> Variable-width values such as steps or heart rate may show a single digit
+> or a blank field. Use TEXT for these values.
 
-**TEXT**（设备字体渲染实时数据）
+**TEXT** renders live data using a device font.
 
-| field | 含义 |
+| Field | Meaning |
 |---|---|
-| 1 | `rect` 显示框 |
-| 2 | `color` 文字颜色 |
-| 3 | `font_type`（观测 146 / 163 / 127） |
-| 4 | `align`（观测 0 / 1 / 2） |
+| 1 | `rect`, display bounds |
+| 2 | `color`, text color |
+| 3 | `font_type` (observed values 146, 163 and 127) |
+| 4 | `align` (observed values 0, 1 and 2) |
 | 5 | `value_type` |
 | 7 | `ambient_mode` |
 
 ### 5.6 Container
 
-实时数据**必须**挂在 `Container` 里才会被渲染；直接把 TEXT 挂到 Element 的
-Layer 上会得到空白。
+In the tested layout, live data **must** be inside a `Container` to render.
+Attaching TEXT directly to an Element as a Layer left the field blank.
 
-| field | 含义 |
+| Field | Meaning |
 |---|---|
 | 1 | `index` |
-| 2 | 固定 `0` |
-| 5 | `rect` 容器框 |
-| 6 | 内嵌的 TEXT Layer |
-| 7 | 空消息 |
-| 8 | 固定 `10` |
+| 2 | Fixed at `0` |
+| 5 | `rect`, container bounds |
+| 6 | Embedded TEXT layer |
+| 7 | Empty message |
+| 8 | Fixed at `10` |
 
 ---
 
-## 6. 时间显示：四层拆分
+## 6. Displaying time with four layers
 
-时间不能用单个 SelectedRes 显示「HH:MM」，必须拆成 4 个独立图层，各配一套数字切片：
+Split `HH:MM` across four independent SelectedRes layers. Give each layer its own set of digit images.
 
-| 图层 | `value_type` | 资源集合 | x（示例） |
+| Layer | `value_type` | Resource set | Example x |
 |---|---|---|---|
-| 小时高位 | `59` | 0–2（3 张） | 13 |
-| 小时低位 | `60` | 0–9（10 张） | 55 |
-| 分钟高位 | `61` | 0–5（6 张） | 109 |
-| 分钟低位 | `62` | 0–9（10 张） | 151 |
+| Hour tens | `59` | 0–2 (3 images) | 13 |
+| Hour units | `60` | 0–9 (10 images) | 55 |
+| Minute tens | `61` | 0–5 (6 images) | 109 |
+| Minute units | `62` | 0–9 (10 images) | 151 |
 
-早期只用一个图层时，真机上只显示一位数字。冒号用背景图上的静态圆点绘制
-（落在 97–109 的间隙里，不会被切片盖住），避免额外图层。
+Early single-layer builds displayed only one digit on the band. The background
+includes two static dots for the colon. They fit in the gap at x = 97–109,
+clear of the digit images, saving an extra layer.
 
-数字切片是**不透明**图（纯底色 + 数字）。若切片带透明或底色与背景不一致，真机上会
-出现明显的方块。切片的底色必须与它所在位置的背景色一致。
+Use **opaque** digit images with a solid fill matching the background at each
+position. Transparency or mismatched colors create visible boxes on the device.
 
 ---
 
-## 7. 数据项编号（`value_type`）
+## 7. Data field IDs (`value_type`)
 
-下表编号均为观测值。`已验证` 指在本项目产物上经过真机确认。
+These IDs come from observation. **Verified** means confirmed on a physical device using a package built by this project.
 
-| 编号 | 用途 | 图层 | 状态 |
+| ID | Purpose | Layer | Status |
 |---|---|---|---|
-| `0` | 步数 | TEXT | 已验证 |
-| `1` | 千卡 | TEXT | 已验证 |
-| `2` | 心率 | TEXT | 已验证 |
-| `4` | 温度 / 天气数值 | TEXT | 已验证（显示为数值，配静态 `°`） |
-| `9` | 电量 | TEXT | 已验证 |
-| `17` | 日 | TEXT | 已验证 |
-| `51` | 月 | TEXT | 已验证 |
-| `59`–`62` | 时间四位 | SelectedRes | 已验证 |
-| `142` | 睡眠文本 | TEXT | 已验证（随「数据容器正常」一并确认） |
-| `231` | 星期文本 | TEXT | 未单独回报，建议探针包复验 |
-| `146` / `163` / `127` | `font_type` | — | 观测值，非数据项 |
-| `153` / `154` | 分 / 秒比例 | ArcRes | 曾验证可渲染 |
-| `158` / `159` / `161` / `163` | 卡路里 / 站立 / 步数 / 电量比例 | ArcRes | 曾验证可渲染 |
+| `0` | Steps | TEXT | Verified |
+| `1` | Calories (kcal) | TEXT | Verified |
+| `2` | Heart rate | TEXT | Verified |
+| `4` | Temperature / weather value | TEXT | Verified as a number with a static `°` symbol |
+| `9` | Battery level | TEXT | Verified |
+| `17` | Day of month | TEXT | Verified |
+| `51` | Month | TEXT | Verified |
+| `59`–`62` | Four time digits | SelectedRes | Verified |
+| `142` | Sleep text | TEXT | Verified as part of the data container test |
+| `231` | Weekday text | TEXT | No individual report. Test in isolation |
+| `146` / `163` / `127` | `font_type` | — | Observed font IDs only |
+| `153` / `154` | Minute / second ratio | ArcRes | Previously rendered successfully |
+| `158` / `159` / `161` / `163` | Calories / standing / steps / battery ratio | ArcRes | Previously rendered successfully |
 
-> 注意 `163` 在 `font_type` 与 `DATA_POWER_RATIO` 两处出现，属不同上下文，不要混用。
+> Both `font_type` and `DATA_POWER_RATIO` use `163` in different contexts.
+> Keep these identifiers separate.
 
-**新增数据项的正确做法**：先做一个只含该数据项的探针包，装机确认能显示，再并入正式版。
-直接照编号表铺开容易出现空白项，且很难定位是编号不对、固件不支持还是容器结构错误。
+**Adding a field.** Build a test package containing only the new field. Confirm
+it displays on the device before integrating it. Adding several IDs at once
+makes it difficult to distinguish incorrect IDs from missing firmware support
+or a malformed container.
 
 ---
 
-## 8. 息屏与切换行为
+## 8. Always-on display and watch face switching
 
-每个图层都有 `ambient_mode` 字段（SingleRes=5 / SelectedRes=6 / TEXT=7）：
+Each layer has an `ambient_mode` field. SingleRes uses field 5, SelectedRes uses field 6 and TEXT uses field 7.
 
-| 值 | 含义 |
+| Value | Meaning |
 |---|---|
-| `0` | `NORMAL_ONLY`（默认，AOD 下被跳过） |
+| `0` | `NORMAL_ONLY` (default, skipped in AOD mode) |
 | `1` | `AMBIENT_ONLY` |
-| `2` | `AMBIENT_NORMAL`（两种模式都渲染） |
+| `2` | `AMBIENT_NORMAL` (render in both modes) |
 
-默认是 `0`。若所有图层都不设置，系统在息屏 / 预览态会跳过时间层和数据层，只剩背景图。
+The default is `0`. If all layers omit the setting, the system skips the time
+and data layers in ambient or preview mode, leaving only the background.
 
-观测到的**息屏可用数据项白名单**：时间（59–62）、月（51）、日（17）、周（231）、
-温度（4）、电量（9）；步数、卡路里、心率、睡眠不在其中。这与样本包里 `aod.jpg`
-普遍只保留描边时间 + 日期的现象一致。
+**Observed AOD data support** includes time (59–62), month (51), day (17),
+weekday (231), temperature (4) and battery (9). It excludes steps, calories,
+heart rate and sleep. This matches the simplified `aod.jpg` images in sample
+packages, which generally show only outlined time digits and the date.
 
-> **重要**：切换界面的缩略图并非按图层实时渲染，而是直接取资源 `001`（见 §4）。
-> 因此「切换界面缺元素」应优先查 `001` 的尺寸与内容，而不是 `ambient_mode`。
+> **Important.** The picker reads resource `001` directly (see §4) without
+> rendering the layers live. If elements are missing in the picker, check
+> the dimensions and contents of `001` before investigating `ambient_mode`.
 
-本项目采取的组合：所有图层设 `ambient_mode=2`，并提供独立的简化 `aod.jpg`
-（描边时间 + 日期 + 少量亮像素）。两者互不冲突。
+This project sets `ambient_mode=2` on all layers and provides a separate
+simplified `aod.jpg` with outlined time digits, a date and few lit pixels.
+The two settings work together.
 
 ---
 
-## 9. 预览图规格
+## 9. Preview image specifications
 
-| 文件 | 尺寸 | 内容 |
+| File | Dimensions | Content |
 |---|---|---|
-| `cover.jpg` | 506 × 960 | 完整表盘画面 |
-| `icon_small.jpg` | 206 × 390 | 完整表盘画面（缩小版） |
-| `aod.jpg` | 506 × 960 | **息屏简图**，元素明显少于 cover |
+| `cover.jpg` | 506 × 960 | Full watch face |
+| `icon_small.jpg` | 206 × 390 | Smaller view of the full watch face |
+| `aod.jpg` | 506 × 960 | **Simplified AOD** with substantially fewer elements than the cover |
 
-尺寸与官方样本同档即可。三张图必须与表盘画面一致，否则应用内预览与真机不符。
-本项目由同一张设计图 `pv` 派生 cover / icon / 缩略图，保证一致。
+Use dimensions comparable to the official samples. All three images must
+match the design so the app preview agrees with the device. The cover, icon
+and thumbnail all derive from the same rendered design (`pv`).
 
 ---
 
-## 10. 设计策略：把视觉放在背景图
+## 10. Drawing static graphics on the background
 
-设备对背景图是**逐像素显示**的，而 TEXT / SelectedRes 图层受固件字体、对齐、数据
-可用性影响。因此本项目把卡片、图标、波形、刻度、分割线、强调色等**全部绘制进
-背景图 `002`**，只把真正需要变化的内容交给图层：
+The device displays the background **pixel for pixel**. Firmware fonts,
+alignment and data availability affect TEXT and SelectedRes layers.
+Draw cards, icons, waveforms, ticks, dividers and accents on **background
+resource `002`**. Reserve layers for changing content.
 
-| 元素 | 实现 |
+| Element | Implementation |
 |---|---|
-| 卡片 / 线稿图标 / ECG 波形 / 刻度尺 / 页眉 | 背景图静态像素 |
-| 冒号 / 日期斜杠 / `°` | 背景图静态像素 |
-| 小时（白）/ 分钟（青） | 两套数字切片，SelectedRes |
-| 日期、心率、睡眠、天气、步数、千卡、电量 | TEXT + Container |
+| Cards, outline icons, ECG waveform, ruler and header | Static background pixels |
+| Colon, date slash and `°` | Static background pixels |
+| Hours (white) and minutes (cyan) | Two sets of SelectedRes digit images |
+| Date, heart rate, sleep, weather, steps, calories and battery | TEXT + Container |
 
-这样预览图与真机**必然一致**，且不会因固件不支持某个装饰性图层而出现空白。
+This keeps the preview graphics consistent with the band and avoids gaps
+caused by unsupported decorative layers.
 
-背景应使用**纯色分区**，避免大面积渐变：AMOLED 在低亮度下会把渐变显示成一块一块的色带。
+Use **solid background regions**. Large gradients can produce visible bands
+on AMOLED displays at low brightness.
 
 ---
 
-## 11. 复现自查清单
+## 11. Reproduction checklist
 
-`selftest.py` 已覆盖以下检查，可作为任意新表盘的验收基线：
+Use the following checks from `selftest.py` as a baseline for new watch faces.
 
-1. ZIP 条目齐全，`description.xml` 声明 `HWHD07`
-2. `version == 2`，且 `16 + prolen + fatlen + bodylen == len(payload)`
-3. FAT 项数 = 图片块数；每项资源都能按 `w*h` 像素完整解码，且结束位置与下一块起点吻合
-4. **资源 `001` 必须为 126 × 238**
-5. `hashCode` 前三段与三个条目逐一对应
-6. protobuf 中**不引用** `001`
-7. 三张预览图存在且尺寸正确
+1. The ZIP contains all required entries and `description.xml` declares `HWHD07`.
+2. `version == 2` and `16 + prolen + fatlen + bodylen == len(payload)`.
+3. Each image block has one FAT entry, decodes to exactly `w*h` pixels and ends where the next block begins.
+4. **Resource `001` measures 126 × 238.**
+5. The first three `hashCode` segments match their corresponding entries.
+6. Protobuf contains **no references** to `001`.
+7. All three preview images exist and have the correct dimensions.
 
-## 12. 已知限制
+## 12. Known limitations
 
-- `ability.xml` 位图沿用已验证常量，未按实际数据项逐位重算；改动需真机复验。
-- `hashCode` 第 3 段为来源不明的固定常量；沿用已验证取值可安装。
-- 星期文本（`231`）、睡眠文本（`142`）等未逐项单独回报，建议按需做探针包复验。
-- 新增数据项、动态环、点击跳转等能力未在本项目中使用，不在本文档保证范围内。
-- 固件版本差异可能导致字段行为变化；本说明基于 194 × 368 设备的实测结果。
+- The `ability.xml` bitmaps use tested constants. The generator does not recalculate individual bits for each field. Test changes on the band.
+- Segment 3 of `hashCode` is a fixed constant of unknown origin. The tested value allows installation.
+- Weekday text (`231`) and sleep text (`142`) lack individual test reports. Verify each separately as needed.
+- This project has not tested additional data fields, dynamic rings or tap navigation. Their behavior falls outside the scope of this document.
+- Firmware versions may change field behavior. These findings come from tests on 194 × 368 devices.

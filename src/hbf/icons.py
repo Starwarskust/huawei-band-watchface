@@ -1,11 +1,11 @@
-"""表盘图标绘制。
+"""Draw watch face icons.
 
-每个图标在独立的正方形画布内绘制，全部几何都限制在画布边界内。
-这一点很关键：早先版本直接在背景图上按绝对坐标绘制，月牙的挖空圆与
-太阳的射线越过了绘制原点，越界部分把卡片顶部的强调色条啃掉，
-放大后能清楚看到心形被压成「两点 + 尖角」。
+Draw each icon on its own square canvas. Earlier versions drew directly on
+the background using absolute coordinates. The moon cutout and sun rays
+extended past the origin and erased parts of the card accent bar.
+Under magnification, the heart looked like two dots and a point.
 
-改为在独立画布内绘制后，越界只会被画布裁掉，不会影响背景图。
+The separate canvas clips overflowing strokes without affecting the background.
 """
 
 from __future__ import annotations
@@ -16,11 +16,11 @@ from PIL import Image, ImageDraw
 
 __all__ = ["ICONS", "draw_icon", "icon_mask"]
 
-#: 图标逻辑边长（像素）。表盘背景以 4 倍超采样绘制，图标按最终尺寸出图。
+#: Icon side length in pixels. The background uses 4x supersampling. Icons use their final size.
 ICON_SIZE = 11
 
-#: 每个图标在 0..1 归一化画布内的定义。
-#: 统一用「描边类」（outline）表达，避免实心块在小尺寸下糊成一团。
+#: Define each icon in normalized coordinates from 0 to 1.
+#: Use outlines so small solid shapes do not blur together.
 ICONS = {
     "heart": {
         "stroke": [
@@ -85,14 +85,14 @@ ICONS = {
 
 
 def icon_mask(kind: str, size: int = ICON_SIZE, scale: int = 4) -> Image.Image:
-    """生成图标的 alpha 掩膜（L 模式）。
+    """Generate an alpha mask for an icon in L mode.
 
-    在 ``size*scale`` 的独立画布内绘制，再缩放到 ``size``。
-    归一化坐标保证所有笔画都落在画布内。
+    Draw on a separate ``size*scale`` canvas and resize to ``size``.
+    Normalized coordinates keep the strokes within the canvas.
     """
     spec = ICONS.get(kind)
     if spec is None:
-        raise KeyError(f"未知图标: {kind}，可用: {sorted(ICONS)}")
+        raise KeyError(f"Unknown icon {kind}. Available icons {sorted(ICONS)}")
 
     canvas = size * scale
     mask = Image.new("L", (canvas, canvas), 0)
@@ -126,7 +126,7 @@ def icon_mask(kind: str, size: int = ICON_SIZE, scale: int = 4) -> Image.Image:
             x1, y1, x2, y2 = shape[1]
             draw.line([pt(x1, y1), pt(x2, y2)], fill=stroke, width=width)
         else:
-            raise ValueError(f"未知图形: {kindname}")
+            raise ValueError(f"Unknown shape {kindname}")
 
     return mask.resize((size, size), Image.LANCZOS)
 
@@ -139,9 +139,9 @@ def draw_icon(
     color: tuple[int, int, int],
     size: int = ICON_SIZE,
 ) -> None:
-    """在目标图上绘制一个图标。
+    """Draw an icon on the target image.
 
-    目标图须为 RGB。图标以掩膜合成方式叠加，不会覆盖背景像素。
+    Use an RGB target. Mask compositing preserves the surrounding background pixels.
     """
     mask = icon_mask(kind, size)
     solid = Image.new("RGB", (size, size), color)

@@ -1,4 +1,4 @@
-"""手环佩戴效果模拟，纯几何绘制，不读取任何外部素材。"""
+"""Draw a simulated band using geometric shapes without external assets."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ SCREEN_H = 368
 
 
 def render_device(face: Image.Image, scale: int = 2) -> Image.Image:
-    """把手环表盘画面嵌进一个模拟的设备外壳中。"""
+    """Place the watch face inside a simulated device case."""
     screen_w = SCREEN_W * scale
     screen_h = SCREEN_H * scale
     pad_x, pad_y = 24, 28

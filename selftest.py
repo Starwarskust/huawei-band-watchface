@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""独立自检入口：无需设置 PYTHONPATH。
+"""Standalone validator. No PYTHONPATH setup required.
 
     python selftest.py output/xxx.hwt [...]
 """

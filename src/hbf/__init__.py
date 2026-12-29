@@ -1,6 +1,6 @@
-"""华为手环自制表盘工具包。
+"""Huawei Band watch face toolkit.
 
-用于生成可安装到华为手环 6/7/8/9/10（194x368）的自定义 .hwt 表盘包。
+Build custom .hwt packages for Huawei Band 6/7/8/9/10 (194 x 368).
 """
 
 from __future__ import annotations

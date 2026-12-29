@@ -1,38 +1,40 @@
-"""华为穿戴表盘载荷（.hwt）二进制格式的编码器。
+"""Binary payload encoder for Huawei wearable watch faces (.hwt).
 
-目标屏幕：194 x 368（分辨率代码 HWHD07），适用于
-华为手环 6/7/8/9/10。
+Target screen size is 194 x 368 (HWHD07) on Huawei Band
+models 6, 7, 8, 9 and 10.
 
-格式依据为对公开 .hwt 包的二进制观测归纳所得的事实性结论，
-不包含任何厂商源代码或规范原文。详见 docs/FORMAT.md。
+The format derives from observations of public .hwt packages. It contains
+no vendor source code or specification text. See docs/FORMAT.md.
 
-载荷结构::
+Payload structure::
 
     +--------------+------------+---------+----------------------+
-    | header 16 B  | protobuf  | FAT    | body (图片区)         |
+    | header 16 B  | protobuf  | FAT    | body (images)         |
     +--------------+------------+---------+----------------------+
 
-header 小端布局 ``<HHHHII>``：
+Little-endian header layout ``<HHHHII>``
 
 ===========  ======  =========================================
-偏移          长度    含义
+Offset       Size   Meaning
 ===========  ======  =========================================
-0            2      version，必须为 2
-2            2      prolen，protobuf 段字节数
-4            2      fatlen，FAT 段字节数（每项 8 字节）
-6            2      保留，0
-8            4      bodylen，图片区字节数
-12           4      保留，0
+0            2      version, must be 2
+2            2      prolen, protobuf size in bytes
+4            2      fatlen, FAT size in bytes (8 per entry)
+6            2      reserved, 0
+8            4      bodylen, image data size in bytes
+12           4      reserved, 0
 ===========  ======  =========================================
 
-自洽条件：``16 + prolen + fatlen + bodylen == len(payload)``。
+The payload must satisfy ``16 + prolen + fatlen + bodylen == len(payload)``.
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
 import struct
 import zipfile
+from xml.sax.saxutils import escape
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable, Sequence
@@ -56,30 +58,30 @@ SCREEN_W = 194
 SCREEN_H = 368
 SCREEN_CODE = "HWHD07"
 
-#: 资源槽位 001 固定留给表盘切换界面的缩略图，系统按此尺寸取用。
+#: The picker expects a thumbnail of this size in resource slot 001.
 RESOURCE_CAP = (126, 238)
 
-#: 表盘本体在 .hwt 包内的条目名。
+#: Name of the binary watch face entry in the .hwt archive.
 WATCHFACE_BIN = "com.huawei.watchface"
 
-#: 图片区块头。BGRA（4 字节/像素）。同格式下另有 RGB565 变体，本项目不用。
+#: BGRA image block header (4 bytes per pixel). The RGB565 variant is unused here.
 _IMAGE_MARK = b"\x45\x23\x88\x88"
 
-#: 图片区起始签名。
+#: Signature at the start of the image section.
 _BODY_SIG = b"\x55\x55\x55\x55\x01\x00\x00\x01"
 
-#: RLE 组标记。
+#: Run-length encoding marker.
 _RLE_MARK = b"\x89\x67\x45\x23"
 
 
 # --------------------------------------------------------------------------
-# 图片区：BGRA 游程编码
+# BGRA run-length encoding for image data
 # --------------------------------------------------------------------------
 def encode_pixels(image: Image.Image) -> bytes:
-    """把图片编码为 BGRA 游程流。
+    """Encode an image as a run-length encoded BGRA stream.
 
-    连续 4 个及以上相同像素写成一个 RLE 组（标记 + BGRA 4 字节 + 计数），
-    不足 4 个则原样逐像素写出——3 字节的开销会让短游程反而变长。
+    Encode four or more identical pixels as a marker, a four-byte BGRA value
+    and a count. Write shorter runs literally to avoid unnecessary overhead.
     """
     raw = image.convert("RGBA").tobytes()
     total = len(raw) // 4
@@ -101,13 +103,13 @@ def encode_pixels(image: Image.Image) -> bytes:
 
 
 def _image_block(image: Image.Image) -> bytes:
-    """单张资源的容器：块头 + 宽高 + 像素流。"""
+    """Wrap an image in a block with its header, dimensions and pixel stream."""
     width, height = image.size
     return _IMAGE_MARK + struct.pack("<HH", width, height) + encode_pixels(image)
 
 
 # --------------------------------------------------------------------------
-# protobuf 编码原语
+# Protobuf encoding primitives
 # --------------------------------------------------------------------------
 def _varint(value: int) -> bytes:
     out = bytearray()
@@ -126,12 +128,12 @@ def _tag(field: int, wire: int) -> bytes:
 
 
 def pb_var(field: int, value: int) -> bytes:
-    """变长整数字段。"""
+    """Encode a variable-length integer field."""
     return _tag(field, 0) + _varint(value)
 
 
 def pb_bytes(field: int, data: bytes | str) -> bytes:
-    """长度定界字段（字符串或子消息）。"""
+    """Encode a length-delimited string or nested message."""
     if isinstance(data, str):
         data = data.encode("utf-8")
     return _tag(field, 2) + _varint(len(data)) + data
@@ -150,9 +152,9 @@ def _color(r: int, g: int, b: int, a: int = 255) -> bytes:
 
 
 # --------------------------------------------------------------------------
-# 图层模型
+# Layer model
 # --------------------------------------------------------------------------
-#: 环境模式：0 仅常亮 / 1 仅息屏 / 2 两者都渲染。
+#: Ambient modes are 0 for normal only, 1 for AOD only and 2 for both.
 AMBIENT_NORMAL_ONLY = 0
 AMBIENT_ONLY = 1
 AMBIENT_BOTH = 2
@@ -162,7 +164,7 @@ DRAW_TEXT = 0
 DRAW_SINGLE = 1
 DRAW_SELECTED = 2
 
-#: 已观测到的数据项编号（value_type）。
+#: Observed data identifiers (value_type).
 DATA_STEPS = 0
 DATA_CALORIES = 1
 DATA_HEART_RATE = 2
@@ -177,7 +179,7 @@ DATA_MINUTE_LOW = 62
 DATA_SLEEP = 142
 DATA_WEEKDAY = 231
 
-#: 已观测到的固件字体编号（font_type）。
+#: Observed firmware font identifiers (font_type).
 FONT_SMALL = 146
 FONT_MEDIUM = 163
 FONT_LARGE = 127
@@ -185,9 +187,9 @@ FONT_LARGE = 127
 
 @dataclass
 class Resource:
-    """表盘中的一张图片资源。
+    """An image resource in the watch face.
 
-    name 为三位数字字符串（"001"、"002"…），与 FAT 索引一一对应。
+    Each three-digit name ("001", "002", ...) corresponds to one FAT entry.
     """
 
     name: str
@@ -196,10 +198,10 @@ class Resource:
 
 @dataclass
 class TextLayer:
-    """由固件字体渲染的实时数据图层。
+    """Live data layer rendered using a firmware font.
 
-    实时数据必须挂在 :class:`Container` 内才会被渲染，
-    直接挂在 Element 的 Layer 上会得到空白。
+    Place live data inside a :class:`Container`. Attaching it directly
+    to an Element as a Layer left the field blank in device tests.
     """
 
     value_type: int
@@ -221,7 +223,7 @@ class TextLayer:
 
 @dataclass
 class ImageLayer:
-    """静态图片图层（背景、图标等）。"""
+    """Static image layer for backgrounds, icons and similar graphics."""
 
     resource: str
     x: int = 0
@@ -234,10 +236,10 @@ class ImageLayer:
 
 @dataclass
 class DigitLayer:
-    """按数值选图的时间数字图层。
+    """Select a digit image by value.
 
-    只适合定长、取值域已知的数据。时间必须拆成
-    高位/低位四个独立图层各配一套切片，否则真机只显示一位数字。
+    Use only for fixed-width fields with a known range. Give each of the four
+    time digits its own layer and image set. A single layer shows only one digit.
     """
 
     resources: Sequence[str]
@@ -256,7 +258,7 @@ class DigitLayer:
 
 @dataclass
 class Container:
-    """实时数据容器。"""
+    """Container for live data."""
 
     index: int
     rect: tuple[int, int, int, int]
@@ -274,10 +276,10 @@ class Container:
 
 @dataclass
 class Element:
-    """表盘的一个功能分区。
+    """A functional section of the watch face.
 
-    label 取值：0 背景 / 1 时间 / 3 数据容器。
-    多个 Element 使用相同 label 会互相冲突，导致数据项不显示。
+    Labels identify the background (0), time (1) and data containers (3).
+    Duplicate Element labels can conflict and hide data fields.
     """
 
     label: int
@@ -298,18 +300,18 @@ def _layer(index: int, draw_type: int, payload: bytes, field_no: int) -> bytes:
 
 
 # --------------------------------------------------------------------------
-# 载荷组装
+# Payload assembly
 # --------------------------------------------------------------------------
 def build_payload(
     resources: Sequence[Resource],
     elements: Sequence[Element],
-    title_en: str,
-    title_cn: str,
+    title: str,
 ) -> bytes:
-    """把资源与图层组装成表盘本体载荷。"""
+    """Assemble resources and layers into a watch face payload."""
     proto = b"".join(pb_bytes(1, element.to_bytes()) for element in elements)
-    proto += pb_bytes(2, title_en)
-    proto += pb_bytes(3, title_cn)
+    # Mirror the same title in both firmware slots.
+    proto += pb_bytes(2, title)
+    proto += pb_bytes(3, title)
     proto += pb_bytes(4, SCREEN_CODE)
 
     blocks: list[bytes] = []
@@ -325,17 +327,17 @@ def build_payload(
     payload = header + proto + fat_bytes + bytes(body)
 
     version, prolen, fatlen, _, bodylen, _ = struct.unpack_from("<HHHHII", payload, 0)
-    assert 16 + prolen + fatlen + bodylen == len(payload), "载荷头部长度不自洽"
-    assert version == 2, f"载荷版本应为 2，实为 {version}"
+    assert 16 + prolen + fatlen + bodylen == len(payload), "Payload length does not match the header"
+    assert version == 2, f"Expected payload version 2, got {version}"
     return payload
 
 
 # --------------------------------------------------------------------------
-# .hwt 包组装
+# Assemble the .hwt archive
 # --------------------------------------------------------------------------
-#: ability.xml 为格式要求的固定声明常量（数据能力位图）。
-#: 沿用已真机验证的取值；若按实际数据项重算，必须重新装机验证，
-#: 否则可能出现数据项空白。
+#: The format requires a fixed capability bitmap in ability.xml.
+#: These values have passed device tests. Test any recalculated bitmaps
+#: on the band again, as some fields may otherwise appear blank.
 ABILITY_XML = (
     '<?xml version="1.0" encoding="UTF-8"?>\n        <attribute>\n'
     "            <dataType>00000000001000000000010001000000,"
@@ -355,31 +357,30 @@ ABILITY_XML = (
     "        </attribute>"
 )
 
-#: hashCode 第 4 段为格式常量，在全部样本中仅有两种取值且与包内容无关。
+#: The fourth hashCode segment has two observed values independent of package contents.
 HASH_TAIL = "A75D19EA7A43F155C52B564310E34E463A05BC2CC110326121290C645829106D"
 
 _DESCRIPTION_TEMPLATE = """<?xml version="1.0" encoding="UTF-8"?>
 <HwTheme>
-    <title>{en}</title>
-    <title-cn>{cn}</title-cn>
+    <title>{title}</title>
+    <title-cn>{title}</title-cn>
     <author>{author}</author>
     <designer>{designer}</designer>
     <screen>{screen}</screen>
     <version>{version}</version>
     <font>Default</font>
-    <font-cn>默认</font-cn>
-    <briefinfo>{{"zh_CN":"{brief}"}}</briefinfo>
+    <font-cn>Default</font-cn>
+    <briefinfo>{brief}</briefinfo>
 </HwTheme>
 """
 
 
 @dataclass
 class FaceSpec:
-    """一个 .hwt 表盘包的完整描述。"""
+    """Complete metadata for a .hwt package."""
 
-    title_en: str
-    title_cn: str
-    brief: str = "自定义表盘"
+    title: str
+    brief: str = "Custom watch face"
     author: str = "WZY"
     designer: str = "WZY"
     version: str = "2.2.1"
@@ -393,29 +394,28 @@ def assemble_hwt(
     aod: bytes,
     out_path: str | Path,
 ) -> Path:
-    """把载荷与预览图打包成可安装的 .hwt 文件。
+    """Package the payload and previews into an installable .hwt file.
 
-    条目说明：
+    Archive entries
 
-    * ``com.huawei.watchface`` —— 表盘本体
-    * ``description.xml``     —— 标题、作者、屏幕标识、版本
-    * ``ability.xml``         —— 数据能力位图声明
-    * ``hashCode``            —— 四段大写 SHA-256，逗号分隔
-    * ``preview/cover.jpg``   —— 完整表盘封面（506x960）
-    * ``preview/icon_small.jpg`` —— 列表小图（206x390）
-    * ``preview/aod.jpg``     —— 息屏简图（506x960），元素明显少于封面
+    * ``com.huawei.watchface`` holds the watch face payload.
+    * ``description.xml`` records the title, author, screen ID and version.
+    * ``ability.xml`` declares data capabilities as bitmaps.
+    * ``hashCode`` contains four comma-separated uppercase SHA-256 strings.
+    * ``preview/cover.jpg`` shows the full watch face (506 x 960).
+    * ``preview/icon_small.jpg`` is the list icon (206 x 390).
+    * ``preview/aod.jpg`` shows the simplified AOD with fewer elements (506 x 960).
     """
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
     description = _DESCRIPTION_TEMPLATE.format(
-        en=spec.title_en,
-        cn=spec.title_cn,
-        author=spec.author,
-        designer=spec.designer,
+        title=escape(spec.title),
+        author=escape(spec.author),
+        designer=escape(spec.designer),
         screen=SCREEN_CODE,
-        version=spec.version,
-        brief=spec.brief,
+        version=escape(spec.version),
+        brief=escape(json.dumps({"en_US": spec.brief}, ensure_ascii=False)),
     ).encode("utf-8")
     ability = ABILITY_XML.encode("utf-8")
 
@@ -442,5 +442,5 @@ def assemble_hwt(
 
 
 def resource_names(count: int, start: int = 1) -> list[str]:
-    """生成从 ``start`` 起的连续三位资源名。"""
+    """Generate consecutive three-digit resource names starting at ``start``."""
     return [f"{index + start:03d}" for index in range(count)]

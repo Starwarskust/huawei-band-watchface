@@ -1,23 +1,23 @@
-"""表盘渲染：把主题配置画成 194x368 的背景图与各切片素材。
+"""Render a theme as a 194 x 368 background and individual image resources.
 
-设计策略：**把视觉放在背景图，动态数据交给图层**。
+Draw static graphics on the background and use layers for dynamic data.
 
-设备对背景图是逐像素显示的，而 TEXT / SelectedRes 图层受固件字体、
-对齐方式、数据可用性影响。因此卡片、图标、波形、刻度尺、分割线等
-全部绘制进背景图，只有真正需要变化的内容交给图层：
+The band displays the background pixel for pixel. Firmware fonts, alignment
+and data availability affect TEXT and SelectedRes. Draw cards, icons,
+waveforms, ticks and dividers on the background. Use layers for changing values.
 
-======================  ==========================================
-元素                    实现方式
-======================  ==========================================
-卡片 / 线稿图标        背景图静态像素
-ECG 波形 / 刻度尺       背景图静态像素
-冒号 / 日期斜杠 / 度符   背景图静态像素
-小时 / 分钟             两套数字切片（SelectedRes）
-日期 心率 睡眠 天气      TEXT + Container
-步数 千卡 电量           TEXT + Container
-======================  ==========================================
+========================  ==========================================
+Element                   Implementation
+========================  ==========================================
+Cards and line icons      Background pixels
+ECG waveform and ruler    Background pixels
+Colon, slash, degree      Background pixels
+Hours and minutes         Two digit sets (SelectedRes)
+Date, HR, sleep, weather  TEXT + Container
+Steps, kcal, battery      TEXT + Container
+========================  ==========================================
 
-这样预览图与真机必然一致，也不会因固件不支持某个装饰性图层而出现空白。
+This keeps the preview consistent and avoids gaps from unsupported decorative layers.
 """
 
 from __future__ import annotations
@@ -28,43 +28,43 @@ from dataclasses import dataclass
 from PIL import Image, ImageDraw
 
 from .icons import ICON_SIZE, draw_icon
-from .theme import CJK, SANS, SANS_B, Theme, load_font
+from .theme import SANS, SANS_B, Theme, load_font
 
 __all__ = ["SCREEN_W", "SCREEN_H", "MetricSlot", "render_background", "render_digit", "render_aod"]
 
 SCREEN_W = 194
 SCREEN_H = 368
 
-#: 背景超采样倍数。4 倍可让 1px 细线与圆角在缩小后依然干净。
+#: Supersample at 4x to keep one-pixel lines and rounded corners clean after resizing.
 SUPERSAMPLE = 4
 
 
 @dataclass(frozen=True)
 class MetricSlot:
-    """一个数据卡片槽位。
+    """A slot for a metric card.
 
-    value_type 为固件数据项编号，见 format.py 中的 DATA_* 常量。
+    value_type is the firmware data ID. See the DATA_* constants in format.py.
     """
 
     icon: str
     label: str
     value_type: int
-    #: 数值下方是否带单位后缀（静态绘制在背景上）。
+    #: Optional static unit suffix drawn on the background next to the value.
     suffix: str = ""
 
 
-#: 第一行：心率、睡眠、天气。
+#: First row of heart rate, sleep and weather cards.
 ROW1_METRICS = (
-    MetricSlot("heart", "心率", 2),
-    MetricSlot("moon", "睡眠", 142),
-    MetricSlot("sun", "天气", 4, "°"),
+    MetricSlot("heart", "Heart rate", 2),
+    MetricSlot("moon", "Sleep", 142),
+    MetricSlot("sun", "Weather", 4, "°"),
 )
 
-#: 第二行：步数、千卡、电量。
+#: Second row of step count, calories and battery cards.
 ROW2_METRICS = (
-    MetricSlot("steps", "步数", 0),
-    MetricSlot("flame", "千卡", 1),
-    MetricSlot("battery", "电量", 9),
+    MetricSlot("steps", "Steps", 0),
+    MetricSlot("flame", "kcal", 1),
+    MetricSlot("battery", "Battery", 9),
 )
 
 
@@ -73,15 +73,15 @@ def _font(path: str, size: float, scale: int = SUPERSAMPLE) -> object:
 
 
 def _text_center(draw: ImageDraw.ImageDraw, cx: float, y: float, text: str, font, fill) -> None:
-    """以 cx 为中心绘制文本，y 为文本顶部。"""
+    """Center the text horizontally at cx with its top at y."""
     bbox = draw.textbbox((0, 0), text, font=font)
     draw.text((cx - (bbox[2] - bbox[0]) / 2 - bbox[0], y - bbox[1]), text, font=font, fill=fill)
 
 
 def render_background(theme: Theme) -> Image.Image:
-    """绘制主背景图（194x368）。
+    """Draw the main background (194 x 368).
 
-    所有装饰元素都在这里完成，设备会逐像素原样显示。
+    Render all decorations here. The band displays them pixel for pixel.
     """
     palette = theme.palette
     scale = SUPERSAMPLE
@@ -98,7 +98,7 @@ def render_background(theme: Theme) -> Image.Image:
             fill=color,
         )
 
-    # ---------------- 页眉：竖锚 + 日期 + 状态点 ----------------
+    # Header with vertical marker, date and status dots
     draw.rectangle([int(14 * scale), int(10 * scale), int(16 * scale), int(30 * scale)],
                    fill=palette.accent)
     for index, x in enumerate((164, 170, 176)):
@@ -109,7 +109,7 @@ def render_background(theme: Theme) -> Image.Image:
              int((x + radius) * scale), int((22 + radius) * scale)],
             fill=color,
         )
-    # 日期分隔斜杠：落在「月」(右对齐至 74) 与「日」(左对齐自 80) 之间的缝隙里
+    # Put the slash between the month (right edge at 74) and day (left edge at 80).
     slash_font = _font(SANS_B, 13)
     draw.text((int(75 * scale), int(15 * scale)), "/", font=slash_font,
               fill=palette.text_secondary)
@@ -117,7 +117,7 @@ def render_background(theme: Theme) -> Image.Image:
     draw.rectangle([int(14 * scale), int(39 * scale), int(44 * scale), int(41 * scale)],
                    fill=palette.accent)
 
-    # ---------------- 时间上方的刻度尺 ----------------
+    # Ruler above the time
     for index, x in enumerate(range(14, 181, 6)):
         if 94 <= x <= 106:
             color, length = palette.accent, 7
@@ -130,7 +130,7 @@ def render_background(theme: Theme) -> Image.Image:
             fill=color,
         )
 
-    # ---------------- 冒号：落在 97..109 的数字间隙里 ----------------
+    # Place the colon in the gap between digits at x = 97..109.
     for cy in (90, 118):
         radius = 2.2
         draw.ellipse(
@@ -139,15 +139,15 @@ def render_background(theme: Theme) -> Image.Image:
             fill=palette.accent,
         )
 
-    # ---------------- 时间下方的分割线 ----------------
+    # Divider below the time
     hline(14, 180, 152, palette.hairline)
     draw.rectangle([int(14 * scale), int(151 * scale), int(44 * scale), int(153 * scale)],
                    fill=palette.accent)
 
-    # ---------------- 中段：小标题 + ECG 波形 ----------------
-    # 标题左对齐，避免居中导致左侧被视口裁切
-    draw.text((int(14 * scale), int(159 * scale)), "今日概览",
-              font=_font(CJK, 8), fill=palette.text_secondary)
+    # Section heading and ECG waveform
+    # Left-align the heading so the viewport does not clip the left edge.
+    draw.text((int(14 * scale), int(159 * scale)), "Today",
+              font=_font(SANS, 8), fill=palette.text_secondary)
     radius = 1.8
     draw.ellipse(
         [int((176 - radius) * scale), int((163 - radius) * scale),
@@ -168,10 +168,10 @@ def render_background(theme: Theme) -> Image.Image:
             fill=color,
         )
 
-    # ---------------- 数据卡片 ----------------
+    # Metric cards
     _render_cards(image, draw, theme, scale)
 
-    # ---------------- 底部：分段能量刻度 ----------------
+    # Segmented energy scale at the bottom
     for index in range(20):
         x = 14 + index * 8.4
         if index < 8:
@@ -187,14 +187,14 @@ def render_background(theme: Theme) -> Image.Image:
 
 
 def _render_cards(image: Image.Image, draw: ImageDraw.ImageDraw, theme: Theme, scale: int) -> None:
-    """绘制两行共六张数据卡片。
+    """Draw six metric cards in two rows.
 
-    布局要点：图标独立占卡片顶部一行，数值在中，标签在下。
-    这样固件渲染的数值层不会与图标重叠——早期版本把图标放在数值
-    同一行的左侧，图标会压住数值，且图标几何越界会啃掉顶部色条。
+    Give icons their own row above the firmware values and place labels below.
+    Earlier layouts placed icons to the left of the values on the same line.
+    Icons overlapped the numbers and stray strokes erased parts of the accent bar.
     """
     palette = theme.palette
-    label_font = _font(CJK, 8.5)
+    label_font = _font(SANS, 8.5)
 
     rows = (
         (theme.card1_y, theme.row1_label_y, ROW1_METRICS),
@@ -206,7 +206,7 @@ def _render_cards(image: Image.Image, draw: ImageDraw.ImageDraw, theme: Theme, s
         value_y = theme.row1_value_y if row_index == 0 else theme.row2_value_y
         for col_index, (cx, metric) in enumerate(zip(theme.card_columns, metrics)):
             x0 = cx - theme.card_width // 2
-            # 第一张卡（心率）作为视觉焦点
+            # Highlight the first card (heart rate).
             focus = row_index == 0 and col_index == 0
             accent = palette.accent if focus else palette.icon
 
@@ -215,25 +215,25 @@ def _render_cards(image: Image.Image, draw: ImageDraw.ImageDraw, theme: Theme, s
                  int((x0 + theme.card_width) * scale), int((card_y + theme.card_height) * scale)],
                 radius=int(6 * scale), fill=palette.surface, outline=edge, width=max(1, scale // 2),
             )
-            # 顶部强调条：只覆盖卡片左侧一小段，不与图标区域重叠
+            # Keep the short accent bar on the left, clear of the icon.
             draw.rectangle(
                 [int(x0 * scale), int(card_y * scale),
                  int((x0 + (16 if focus else 10)) * scale), int((card_y + 2) * scale)],
                 fill=accent,
             )
 
-            # 图标：独立一行，位于卡片顶部强调条下方
+            # Give the icon its own row below the accent bar.
             icon_x = x0 + (theme.card_width - ICON_SIZE) // 2
             icon_y = card_y + 5
             draw_icon(image, metric.icon, icon_x * scale, icon_y * scale, accent,
                       size=ICON_SIZE * scale)
 
-            # 数值由固件在 row_value_y 渲染，背景图此处留空
-            # 标签
+            # Leave row_value_y clear for the firmware to draw the value.
+            # Label
             label = metric.label
             _text_center(draw, cx * scale, label_y * scale, label, label_font,
                          palette.text_secondary)
-            # 单位后缀：画在数值右侧，与数值基线对齐
+            # Align the unit suffix with the baseline to the right of the value.
             if metric.suffix:
                 suffix_font = _font(SANS_B, 9)
                 suffix_bbox = draw.textbbox((0, 0), metric.suffix, font=suffix_font)
@@ -244,10 +244,10 @@ def _render_cards(image: Image.Image, draw: ImageDraw.ImageDraw, theme: Theme, s
 
 
 def render_digit(character: str, theme: Theme, color: tuple[int, int, int]) -> Image.Image:
-    """生成一个数字切片。
+    """Render a single digit image.
 
-    切片是**不透明**图（纯底色 + 数字），底色必须与它所在位置的
-    背景色一致，否则真机上会出现明显的方块。
+    Use an opaque digit on a solid fill matching the background at this position.
+    A mismatch produces visible boxes around digits on the band.
     """
     scale = SUPERSAMPLE
     width = theme.digit_width * scale
@@ -266,10 +266,10 @@ def render_digit(character: str, theme: Theme, color: tuple[int, int, int]) -> I
 
 
 def render_aod(theme: Theme) -> Image.Image:
-    """渲染息屏简图（506x960）。
+    """Render the simplified AOD preview (506 x 960).
 
-    息屏只用描边时间 + 日期，亮像素尽量少。息屏可用数据项有白名单：
-    时间、月、日、星期、温度、电量——步数、卡路里、心率、睡眠不在其中。
+    Limit lit pixels to outlined time digits and the date. AOD supports time, month,
+    day, weekday, temperature and battery. It excludes steps, calories, pulse and sleep.
     """
     palette = theme.palette
     scale = 3
@@ -299,8 +299,8 @@ def render_aod(theme: Theme) -> Image.Image:
         draw.ellipse([colon_x - radius, cy - radius, colon_x + radius, cy + radius],
                      fill=palette.accent)
 
-    date_font = _font(CJK, 11)
-    _text_center(draw, width / 2, 186 * scale, "11 / 05   周三", date_font, (176, 184, 194))
+    date_font = _font(SANS, 11)
+    _text_center(draw, width / 2, 186 * scale, "11 / 05   Wed", date_font, (176, 184, 194))
     draw.rectangle([int(72 * scale), int(330 * scale), int(122 * scale), int(331 * scale)],
                    fill=palette.accent)
 

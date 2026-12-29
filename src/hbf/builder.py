@@ -1,13 +1,13 @@
-"""构建表盘：把主题渲染成可安装的 .hwt 包。
+"""Render a theme and build an installable .hwt package.
 
-资源槽位约定（关键）：
+Resource slot conventions
 
-* 槽位 ``001`` 固定是 126x238 的**表盘切换界面缩略图**，protobuf 从不引用它
-* 正式图层引用的素材从 ``002`` 开始
+* Reserve ``001`` for the 126 x 238 picker thumbnail. Never reference it in protobuf.
+* Layer resources start at ``002``.
 
-系统固定按 126x238 的卡片框取 ``001``。若把 194x368 的主背景放进 ``001``，
-切换界面会把这张图按原尺寸绘制后放大裁切，溢出到相邻卡片上，
-表现为「缩略图上下被切、大时间数字整块消失」。
+The system displays ``001`` in a fixed 126 x 238 frame. A 194 x 368 background
+in that slot overflows into neighboring cards. The picker crops the top and
+bottom of the thumbnail and the large time digits disappear.
 """
 
 from __future__ import annotations
@@ -50,17 +50,17 @@ from .theme import SANS_B, Theme, load_font
 
 __all__ = ["BuildResult", "build_face"]
 
-#: 资源 001 的尺寸：表盘切换界面缩略图。
+#: Size of resource 001, the thumbnail in the watch face picker.
 THUMB_SIZE = (126, 238)
 
-#: 预览图尺寸。
+#: Preview dimensions.
 COVER_SIZE = (506, 960)
 ICON_SIZE = (206, 390)
 
 
 @dataclass
 class BuildResult:
-    """构建产物。"""
+    """Build artifacts."""
 
     hwt_path: Path
     cover_path: Path
@@ -73,17 +73,17 @@ class BuildResult:
 
     def summary(self) -> str:
         return (
-            f"{self.hwt_path.name} | 载荷 {self.payload_size}B | "
-            f"资源 {self.resource_count} 项 | 包体 {self.hwt_path.stat().st_size}B"
+            f"{self.hwt_path.name} | Payload {self.payload_size}B | "
+            f"{self.resource_count} resources | Package {self.hwt_path.stat().st_size}B"
         )
 
 
 def _time_layers(theme: Theme, digit_names: list[str]) -> list[bytes]:
-    """时间的四个数字图层。
+    """Build four layers for the time digits.
 
-    时间不能用单个图层显示「HH:MM」，必须拆成高位/低位四层，
-    各配一套数字切片，否则真机上只显示一位数字。
-    冒号画在背景图上（落在数字间隙里），不额外占图层。
+    Split HH:MM into tens and units for hours and minutes. Give each layer
+    its own digit images. A single layer displays only one digit on the band.
+    Draw the colon in the gap on the background to save a layer.
     """
     x0, x1, x2, x3 = theme.time_x
     y = theme.time_y
@@ -110,15 +110,15 @@ def _layer_bytes(index: int, draw_type: int, payload: bytes, field_no: int) -> b
 
 
 def _data_containers(theme: Theme) -> list[Container]:
-    """六个实时数据容器。
+    """Six live metric containers.
 
-    实时数据必须挂在 Container 里才会被渲染，
-    直接挂在 Element 的 Layer 上会得到空白。
+    This layout requires a Container for live data. Attaching the layer
+    directly to an Element left the field blank in device tests.
     """
     ambient = AMBIENT_BOTH if theme.ambient else 0
     containers: list[Container] = []
 
-    # 顶部日期行：月 / 日 / 星期
+    # Date header with month, day and weekday
     containers.append(Container(
         0, (40, theme.date_y, 34, 22),
         TextLayer(DATA_MONTH, (40, theme.date_y, 34, 22),
@@ -135,7 +135,7 @@ def _data_containers(theme: Theme) -> list[Container]:
                   theme.palette.text_secondary, FONT_SMALL, 0, ambient),
     ))
 
-    # 第一行：心率 / 睡眠 / 天气
+    # First row of heart rate, sleep and weather cards
     for index, (cx, metric) in enumerate(zip(theme.card_columns, ROW1_METRICS)):
         containers.append(Container(
             3 + index, (cx - 36, theme.row1_value_y - 4, 72, 38),
@@ -143,7 +143,7 @@ def _data_containers(theme: Theme) -> list[Container]:
                       theme.palette.text_primary, 163, 1, ambient),
         ))
 
-    # 第二行：步数 / 千卡 / 电量
+    # Second row of step count, calories and battery cards
     for index, (cx, metric) in enumerate(zip(theme.card_columns, ROW2_METRICS)):
         containers.append(Container(
             6 + index, (cx - 36, theme.row2_value_y - 4, 72, 38),
@@ -160,7 +160,7 @@ def build_face(
     preview_dir: str | Path = "preview",
     build_dir: str | Path = "build",
 ) -> BuildResult:
-    """构建一个表盘包，返回全部产物路径。"""
+    """Build a watch face and return paths to all artifacts."""
     out_dir = Path(out_dir)
     preview_dir = Path(preview_dir)
     build_dir = Path(build_dir)
@@ -170,11 +170,11 @@ def build_face(
     palette = theme.palette
     background = render_background(theme)
 
-    # 白色数字（小时）+ 强调色数字（分钟）
+    # White hour digits and accent-colored minute digits
     white_digits = [render_digit(str(i), theme, palette.text_primary) for i in range(10)]
     accent_digits = [render_digit(str(i), theme, palette.accent) for i in range(10)]
 
-    # 资源编号：001 留给切换缩略图，正式素材从 002 起
+    # Reserve 001 for the picker thumbnail. Layer resources start at 002.
     background_name = "002"
     white_names = resource_names(10, 3)      # 003..012
     accent_names = resource_names(10, 13)    # 013..022
@@ -182,7 +182,7 @@ def build_face(
     resources: list[Resource] = []
     preview = background.copy()
 
-    # 预览用数字直接贴切片，与真机像素级一致
+    # Paste the actual digit images for a pixel-accurate preview.
     for character, x, images in (("1", theme.time_x[0], white_digits),
                                  ("2", theme.time_x[1], white_digits),
                                  ("4", theme.time_x[2], accent_digits),
@@ -199,22 +199,22 @@ def build_face(
     for name, image in zip(accent_names, accent_digits):
         resources.append(Resource(name, image))
 
-    # ---- protobuf 图层结构 ----
+    # Protobuf layer structure
     elements = [
-        # label 0：背景
+        # Label 0 holds the background.
         Element(0, [_layer_bytes(0, 1, ImageLayer(background_name, 0, 0,
                                                    AMBIENT_BOTH if theme.ambient else 0).to_bytes(), 4)]),
-        # label 1：时间
+        # Label 1 holds the time.
         Element(1, _time_layers(theme, white_names)),
-        # label 3：数据容器
+        # Label 3 holds the data containers.
         Element(3, containers=_data_containers(theme)),
     ]
 
-    payload = build_payload(resources, elements, theme.title_en, theme.title_cn)
+    payload = build_payload(resources, elements, theme.title)
     version, prolen, fatlen, _, bodylen, _ = struct.unpack_from("<HHHHII", payload, 0)
     assert 16 + prolen + fatlen + bodylen == len(payload)
 
-    # ---- 预览图 ----
+    # Previews
     cover_path = build_dir / "cover.jpg"
     icon_path = build_dir / "icon.jpg"
     aod_path = build_dir / "aod.jpg"
@@ -224,16 +224,16 @@ def build_face(
     aod = render_aod(theme)
     aod.save(aod_path, quality=93, optimize=True)
 
-    thumbnail_path = preview_dir / f"{theme.title_cn}_切换缩略图.png"
-    preview_path = preview_dir / f"{theme.title_cn}_全屏预览.png"
+    thumbnail_path = preview_dir / f"{theme.title}_thumbnail.png"
+    preview_path = preview_dir / f"{theme.title}_preview.png"
     thumbnail.resize((THUMB_SIZE[0] * 3, THUMB_SIZE[1] * 3), Image.LANCZOS).save(thumbnail_path)
     preview.resize((582, 1104), Image.LANCZOS).save(preview_path)
 
-    # ---- 打包 ----
-    hwt_path = out_dir / f"{theme.title_cn}.hwt"
+    # Package assembly
+    hwt_path = out_dir / f"{theme.title}.hwt"
     assemble_hwt(
         payload,
-        FaceSpec(title_en=theme.title_en, title_cn=theme.title_cn, brief=theme.brief),
+        FaceSpec(title=theme.title, brief=theme.brief),
         cover=cover_path.read_bytes(),
         icon_small=icon_path.read_bytes(),
         aod=aod_path.read_bytes(),
@@ -253,9 +253,9 @@ def build_face(
 
 
 def _draw_preview_data(preview: Image.Image, theme: Theme) -> None:
-    """在预览图上画出模拟的实时数据。
+    """Draw sample live data on the preview.
 
-    仅用于预览。真机上这些数值由固件渲染，预览只是让你判断版面是否合适。
+    Use these values to check the layout. The firmware renders actual values on the band.
     """
     draw = ImageDraw.Draw(preview)
     palette = theme.palette

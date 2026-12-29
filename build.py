@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""命令行入口：生成表盘包并自检。
+"""Build and validate a watch face package from the command line.
 
-用法::
+Usage::
 
-    # 生成默认（薄荷青）
+    # Build with the default mint palette
     python build.py
 
-    # 指定配色
-    python build.py --palette 琥珀
+    # Choose a palette
+    python build.py --palette amber
 
-    # 自定义名称与简介
-    python build.py --title-cn 我的表盘 --title-en MyFace --brief "自定义复杂功能表盘"
+    # Customize the title and description
+    python build.py --title MyFace --brief "Custom watch face with complications"
 """
 
 from __future__ import annotations
@@ -28,44 +28,41 @@ from hbf.theme import PALETTES, Theme  # noqa: E402
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="华为手环自制表盘生成器")
-    parser.add_argument("--palette", default="薄荷青", choices=sorted(PALETTES),
-                        help="配色方案")
-    parser.add_argument("--title-cn", default=None, help="中文表名")
-    parser.add_argument("--title-en", default=None, help="英文表名")
-    parser.add_argument("--brief", default=None, help="表盘简介")
-    parser.add_argument("--out", default="output", help="产物目录")
-    parser.add_argument("--preview", default="preview", help="预览图目录")
-    parser.add_argument("--build", default="build", help="中间产物目录")
+    parser = argparse.ArgumentParser(description="Huawei Band watch face generator")
+    parser.add_argument("--palette", default="mint", choices=sorted(PALETTES),
+                        help="Color palette")
+    parser.add_argument("--title", help="Watch face title and output file name (default: Dashboard)")
+    parser.add_argument("--brief", default=None, help="Watch face description")
+    parser.add_argument("--out", default="output", help="Output directory")
+    parser.add_argument("--preview", default="preview", help="Preview directory")
+    parser.add_argument("--build", default="build", help="Intermediate build directory")
     args = parser.parse_args()
 
     theme = Theme(palette=PALETTES[args.palette])
-    if args.title_cn:
-        theme.title_cn = args.title_cn
-    if args.title_en:
-        theme.title_en = args.title_en
+    if args.title:
+        theme.title = args.title
     if args.brief:
         theme.brief = args.brief
 
     result = build_face(theme, out_dir=args.out, preview_dir=args.preview, build_dir=args.build)
 
-    # 佩戴效果模拟
+    # Show the watch face on a simulated band.
     from PIL import Image
 
     preview = Image.open(result.preview_path).convert("RGB")
-    render_device(preview).save(Path(args.preview) / f"{theme.title_cn}_手环效果.png")
+    render_device(preview).save(Path(args.preview) / f"{theme.title}_device.png")
 
     print(result.summary())
-    print(f"预览: {result.preview_path}")
+    print(f"Preview {result.preview_path}")
     print(f"      {result.thumbnail_path}")
 
     problems = check(result.hwt_path)
     if problems:
-        print("自检未通过:")
+        print("Validation failed")
         for problem in problems:
             print(f"  - {problem}")
         return 1
-    print("自检通过：结构自洽、资源完整、hashCode 正确，可安装。")
+    print("Validation passed. Package structure, resources and hashCode are valid. Ready to install.")
     return 0
 
 

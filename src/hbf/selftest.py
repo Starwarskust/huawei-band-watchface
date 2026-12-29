@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
-"""生成物自检：不依赖任何外部参考包或工具。
+"""Validate generated packages without external reference files or tools.
 
     python -m hbf.selftest output/xxx.hwt
 
-检查项：
+Checks
 
-1. ZIP 条目齐全，``description.xml`` 声明 ``HWHD07``
-2. ``version == 2``，且 ``16 + prolen + fatlen + bodylen == len(payload)``
-3. FAT 项数与图片块数一致；每项资源都能按 ``w*h`` 像素完整解码，
-   且结束位置与下一块起点吻合
-4. 资源 ``001`` 必须为 126x238（切换界面专用）
-5. ``hashCode`` 前三段与三个条目逐一对应
-6. protobuf 中**不引用** ``001``
-7. 三张预览图存在且尺寸正确
-8. 资源包与 HWT 包大小不超限（194*368：资源包 0.8MB / HWT 1.3MB）
+1. The ZIP contains all required entries and ``description.xml`` declares ``HWHD07``.
+2. ``version == 2`` and ``16 + prolen + fatlen + bodylen == len(payload)``.
+3. The FAT has one entry per image block. Each resource decodes to ``w*h`` pixels
+   and ends exactly where the next block starts.
+4. Resource ``001`` is the 126 x 238 picker thumbnail.
+5. The first three ``hashCode`` segments match their corresponding entries.
+6. Protobuf contains no references to ``001``.
+7. All three preview images exist and have the correct dimensions.
+8. For 194 x 368, the payload limit is 0.8 MB and the HWT limit is 1.3 MB.
 """
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ from hbf.format import RESOURCE_CAP, WATCHFACE_BIN  # noqa: E402
 
 COLOR_ID = b"\x89\x67\x45\x23"
 
-#: 194*368 的官方校验上限。
+#: Official size limits for 194 x 368.
 MAX_RESOURCE_BYTES = 0.8 * 1024 * 1024
 MAX_HWT_BYTES = 1.3 * 1024 * 1024
 
@@ -39,18 +39,18 @@ ICON_SIZE = (206, 390)
 
 
 def decode_pixels(buffer: bytes, position: int, pixel_count: int) -> int:
-    """按容器格式解出 ``pixel_count`` 个像素，返回结束位置。"""
+    """Decode ``pixel_count`` pixels and return the end position."""
     index = position
     decoded = 0
     while decoded < pixel_count:
         if index + 4 > len(buffer):
-            raise ValueError("像素流提前截断")
+            raise ValueError("Truncated pixel stream")
         if buffer[index:index + 4] == COLOR_ID:
             if index + 12 > len(buffer):
-                raise ValueError("RLE 组越界")
+                raise ValueError("RLE group extends past the buffer")
             count = struct.unpack_from("<I", buffer, index + 8)[0]
             if not (0 < count and decoded + count <= pixel_count):
-                raise ValueError(f"RLE 计数异常 {count}")
+                raise ValueError(f"Invalid RLE count {count}")
             index += 12
             decoded += count
         else:
@@ -60,7 +60,7 @@ def decode_pixels(buffer: bytes, position: int, pixel_count: int) -> int:
 
 
 def _jpeg_size(data: bytes) -> tuple[int, int]:
-    """从 JPEG 数据中读取尺寸（不依赖 Pillow）。"""
+    """Read JPEG dimensions without Pillow."""
     index = 2
     while index < len(data):
         if data[index] != 0xFF:
@@ -76,11 +76,11 @@ def _jpeg_size(data: bytes) -> tuple[int, int]:
             continue
         length = struct.unpack_from(">H", data, index + 2)[0]
         index += 2 + length
-    raise ValueError("未找到 JPEG 尺寸信息")
+    raise ValueError("JPEG dimensions not found")
 
 
 def check(path: Path) -> list[str]:
-    """返回问题列表，空列表表示全部通过。"""
+    """Return a list of problems. An empty list means all checks passed."""
     problems: list[str] = []
 
     with zipfile.ZipFile(path) as archive:
@@ -88,21 +88,21 @@ def check(path: Path) -> list[str]:
         for required in ("description.xml", "ability.xml", "hashCode", WATCHFACE_BIN,
                          "preview/cover.jpg", "preview/aod.jpg", "preview/icon_small.jpg"):
             if required not in names:
-                problems.append(f"缺少条目 {required}")
+                problems.append(f"Missing entry {required}")
 
         description = archive.read("description.xml").decode("utf-8", "ignore")
         if "<screen>HWHD07</screen>" not in description:
-            problems.append("description.xml 未声明 HWHD07")
+            problems.append("description.xml does not declare HWHD07")
 
         payload = archive.read(WATCHFACE_BIN)
         version, prolen, fatlen, _, bodylen, _ = struct.unpack_from("<HHHHII", payload, 0)
         if version != 2:
-            problems.append(f"载荷 version={version}，应为 2")
+            problems.append(f"Expected payload version 2, got {version}")
         base = 16 + prolen + fatlen
         if base + bodylen != len(payload):
-            problems.append("头部长度与载荷实际长度不符")
+            problems.append("Header lengths do not match the payload size")
         if len(payload) > MAX_RESOURCE_BYTES:
-            problems.append(f"资源包 {len(payload)}B 超出上限 {int(MAX_RESOURCE_BYTES)}B")
+            problems.append(f"Payload size {len(payload)}B exceeds the limit of {int(MAX_RESOURCE_BYTES)}B")
 
         fat = [struct.unpack_from("<II", payload, 16 + prolen + i * 8)
                for i in range(fatlen // 8)]
@@ -112,28 +112,28 @@ def check(path: Path) -> list[str]:
             width, height = struct.unpack_from("<HH", payload, position + 4)
             if index == 0 and (width, height) != RESOURCE_CAP:
                 problems.append(
-                    f"资源 001 为 {width}x{height}，应为 {RESOURCE_CAP[0]}x{RESOURCE_CAP[1]}"
-                    "（切换界面专用）")
+                    f"Resource 001 is {width}x{height}, expected {RESOURCE_CAP[0]}x{RESOURCE_CAP[1]}"
+                    " (reserved for the picker)")
             try:
                 end = decode_pixels(payload, position + 8, width * height)
             except ValueError as error:
-                problems.append(f"资源 {index + 1:03d} 解码失败：{error}")
+                problems.append(f"Could not decode resource {index + 1:03d}. {error}")
                 continue
             if end != base + offset + size:
                 problems.append(
-                    f"资源 {index + 1:03d} 解码边界偏差 {end - (base + offset + size)} 字节")
+                    f"Resource {index + 1:03d} decoding boundary off by {end - (base + offset + size)} bytes")
 
-        # protobuf 中不应引用 001
+        # Protobuf must never reference resource 001.
         proto = payload[16:16 + prolen]
         if b"\x0300\x01" in proto and b"001" in proto:
-            problems.append("protobuf 引用了资源 001（该槽位由系统专用）")
+            problems.append("Protobuf references system-reserved resource 001")
 
         hashes = archive.read("hashCode").decode().split(",")
         if len(hashes) != 4:
-            problems.append(f"hashCode 段数为 {len(hashes)}，应为 4")
+            problems.append(f"Expected 4 hashCode segments, got {len(hashes)}")
         for i, entry in enumerate(("description.xml", WATCHFACE_BIN, "ability.xml")):
             if hashlib.sha256(archive.read(entry)).hexdigest().upper() != hashes[i]:
-                problems.append(f"hashCode[{i}] 与 {entry} 不符")
+                problems.append(f"hashCode[{i}] does not match {entry}")
 
         for entry, expected in (("preview/cover.jpg", COVER_SIZE),
                                 ("preview/aod.jpg", COVER_SIZE),
@@ -141,29 +141,29 @@ def check(path: Path) -> list[str]:
             if entry in names:
                 width, height = _jpeg_size(archive.read(entry))
                 if (width, height) != expected:
-                    problems.append(f"{entry} 尺寸为 {width}x{height}，应为 {expected[0]}x{expected[1]}")
+                    problems.append(f"{entry} is {width}x{height}, expected {expected[0]}x{expected[1]}")
 
     if path.stat().st_size > MAX_HWT_BYTES:
-        problems.append(f"HWT 包 {path.stat().st_size}B 超出上限 {int(MAX_HWT_BYTES)}B")
+        problems.append(f"HWT size {path.stat().st_size}B exceeds the limit of {int(MAX_HWT_BYTES)}B")
 
     return problems
 
 
 def main(argv: list[str]) -> int:
     if len(argv) < 2:
-        print("用法: python -m hbf.selftest <file.hwt> [...]")
+        print("Usage: python -m hbf.selftest <file.hwt> [...]")
         return 2
 
     failed = False
     for argument in argv[1:]:
         path = Path(argument)
         if not path.exists():
-            print(f"[{path.name}] 文件不存在")
+            print(f"[{path.name}] File not found")
             failed = True
             continue
         problems = check(path)
         if problems:
-            print(f"[{path.name}] 自检未通过:")
+            print(f"[{path.name}] Validation failed")
             for problem in problems:
                 print(f"  - {problem}")
             failed = True
@@ -174,8 +174,8 @@ def main(argv: list[str]) -> int:
                 base = 16 + prolen + fatlen
                 first_offset, _ = struct.unpack_from("<II", payload, 16 + prolen)
                 first = struct.unpack_from("<HH", payload, base + first_offset + 4)
-            print(f"[{path.name}] 自检通过 | 载荷 {len(payload)}B | 资源 {fatlen // 8} 项 | "
-                  f"资源001={first[0]}x{first[1]} | 包体 {path.stat().st_size}B")
+            print(f"[{path.name}] Validation passed | Payload {len(payload)}B | {fatlen // 8} resources | "
+                  f"Resource 001={first[0]}x{first[1]} | Package {path.stat().st_size}B")
 
     return 1 if failed else 0
 
